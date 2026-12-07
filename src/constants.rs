@@ -37,44 +37,61 @@ impl ContentDispositionAttr {
     /// Some older clients may not quote the name or filename, so we allow them,
     /// but require them to be percent encoded. Only allocates if percent
     /// decoding, and there are characters that need to be decoded.
-    pub fn extract_from<'h>(&self, mut header: &'h [u8]) -> Option<Cow<'h, str>> {
+    pub fn extract_from<'h>(&self, header: &'h [u8]) -> Option<Cow<'h, str>> {
         // TODO: The prefix should be matched case-insensitively.
         let prefix = match self {
             ContentDispositionAttr::Name => &b"name"[..],
             ContentDispositionAttr::FileName => &b"filename"[..],
         };
 
-        while let Some(i) = memchr::memmem::find(header, prefix) {
-            // Check if we found a superstring of `prefix`; continue if so.
-            let suffix = &header[(i + prefix.len())..];
-            if i > 0 && !(header[i - 1].is_ascii_whitespace() || header[i - 1] == b';') {
-                header = suffix;
+        // Walk the parameters one by one, so that text inside a quoted value
+        // is never taken for a parameter.
+        let mut rest = header;
+        loop {
+            let end = memchr::memchr2(b'=', b';', rest)?;
+            let (attr, value) = (trim_ascii_ws_start(&rest[..end]), &rest[(end + 1)..]);
+            if rest[end] == b';' {
+                rest = value;
                 continue;
             }
 
-            // Now find and trim the `=`. Handle quoted strings first.
-            let rest = trim_ascii_ws_then(suffix, b'=')?;
-            let (bytes, is_escaped) = if let Some(rest) = trim_ascii_ws_then(rest, b'"') {
-                let (mut k, mut escaped) = (memchr::memchr(b'"', rest)?, false);
-                while k > 0 && rest[k - 1] == b'\\' {
-                    escaped = true;
-                    k = k + 1 + memchr::memchr(b'"', &rest[(k + 1)..])?;
+            let (bytes, is_escaped, after) = match trim_ascii_ws_then(value, b'"') {
+                Some(value) => {
+                    let k = closing_quote(value)?;
+                    let bytes = &value[..k];
+                    (bytes, memchr::memmem::find(bytes, br#"\""#).is_some(), &value[(k + 1)..])
                 }
-
-                (&rest[..k], escaped)
-            } else {
-                let rest = trim_ascii_ws_start(rest);
-                let j = memchr::memchr2(b';', b' ', rest).unwrap_or(rest.len());
-                (&rest[..j], false)
+                None => {
+                    let value = trim_ascii_ws_start(value);
+                    let j = memchr::memchr2(b';', b' ', value).unwrap_or(value.len());
+                    (&value[..j], false, &value[j..])
+                }
             };
 
-            return match std::str::from_utf8(bytes).ok()? {
-                name if is_escaped => Some(name.replace(r#"\""#, "\"").into()),
-                name => Some(name.into()),
-            };
+            if attr.trim_ascii_end() == prefix {
+                return match std::str::from_utf8(bytes).ok()? {
+                    name if is_escaped => Some(name.replace(r#"\""#, "\"").into()),
+                    name => Some(name.into()),
+                };
+            }
+
+            rest = &after[(memchr::memchr(b';', after)? + 1)..];
         }
+    }
+}
 
-        None
+/// Returns the index of the quote that ends a quoted value. A quote after a
+/// backslash is escaped, unless only whitespace and then `;` or the end of the
+/// header follow it: browsers send a backslash as it is, so `"a\"` is `a\`.
+fn closing_quote(value: &[u8]) -> Option<usize> {
+    let mut start = 0;
+    loop {
+        let k = start + memchr::memchr(b'"', &value[start..])?;
+        let ends_value = matches!(trim_ascii_ws_start(&value[(k + 1)..]), [] | [b';', ..]);
+        if k == 0 || value[k - 1] != b'\\' || ends_value {
+            return Some(k);
+        }
+        start = k + 1;
     }
 }
 
@@ -208,6 +225,28 @@ mod tests {
         let filename = ContentDispositionAttr::FileName.extract_from(val);
         assert_eq!(name.unwrap(), ";");
         assert_eq!(filename.unwrap(), ";");
+    }
+
+    #[test]
+    fn test_content_disposition_decoy_in_quoted_value() {
+        let val = br#"form-data; name="upload"; note="x; filename=evil.exe "; filename="safe.txt""#;
+        let name = ContentDispositionAttr::Name.extract_from(val);
+        let filename = ContentDispositionAttr::FileName.extract_from(val);
+        assert_eq!(name.unwrap(), "upload");
+        assert_eq!(filename.unwrap(), "safe.txt");
+    }
+
+    #[test]
+    fn test_content_disposition_trailing_backslash() {
+        let val = br#"form-data; name="f"; filename="a\""#;
+        let filename = ContentDispositionAttr::FileName.extract_from(val);
+        assert_eq!(filename.unwrap(), r"a\");
+
+        let val = br#"form-data; filename="a\"; name="f""#;
+        let name = ContentDispositionAttr::Name.extract_from(val);
+        let filename = ContentDispositionAttr::FileName.extract_from(val);
+        assert_eq!(filename.unwrap(), r"a\");
+        assert_eq!(name.unwrap(), "f");
     }
 
     #[test]
