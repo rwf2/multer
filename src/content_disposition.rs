@@ -95,7 +95,18 @@ impl ContentDisposition {
         let decode = |(value, escaped): (&[u8], bool)| {
             let text = std::str::from_utf8(value).ok()?;
             Some(if escaped {
-                text.replace(r#"\""#, "\"")
+                // Every inner quote has a preceding backslash.
+                let mut decoded = String::with_capacity(text.len());
+                let mut start = 0;
+                for i in memchr::memchr_iter(b'"', value) {
+                    if i > start + 1 {
+                        decoded.push_str(text[start..i].strip_suffix('\\')?);
+                    }
+                    decoded.push('"');
+                    start = i + 1;
+                }
+                decoded.push_str(&text[start..]);
+                decoded
             } else {
                 text.to_owned()
             })
@@ -269,6 +280,10 @@ mod tests {
 
     #[test]
     fn escaped_quotes_in_field_names() {
+        let header = br#"form-data; name="\"\"a\"\"""#;
+        let disposition = ContentDisposition::extract_from(header);
+        assert_eq!(disposition.field_name.as_deref(), Some("\"\"a\"\""));
+
         let header = br#"form-data; name="a\"; b""#;
         let disposition = ContentDisposition::extract_from(header);
         assert_eq!(disposition.field_name.as_deref(), Some(r#"a"; b"#));
