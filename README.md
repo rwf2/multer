@@ -18,7 +18,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multer = "=4.0.0-rc.1"
+multer = "=4.0.0-rc.2"
 ```
 
 # Basic Example
