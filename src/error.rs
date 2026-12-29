@@ -6,6 +6,22 @@ pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A set of errors that can occur during parsing multipart stream and in other
 /// operations.
+///
+/// `Debug` and `Display` omit the underlying error. Use
+/// [`std::error::Error::source()`] to inspect it. If the stream returned an
+/// [`std::io::Error`], you can recover its OS error code when available.
+///
+/// ```
+/// use std::error::Error as _;
+///
+/// fn os_error_code(error: &multer::Error) -> Option<i32> {
+///     let cause = error.source()?.downcast_ref::<std::io::Error>()?;
+///     cause.raw_os_error()
+/// }
+/// # let cause = std::io::Error::from_raw_os_error(5);
+/// # let error = multer::Error::StreamReadFailed(std::sync::Arc::new(Box::new(cause)));
+/// # assert_eq!(os_error_code(&error), Some(5));
+/// ```
 #[non_exhaustive]
 pub enum Error {
     /// An unknown field is detected when multipart
