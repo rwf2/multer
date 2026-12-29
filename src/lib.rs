@@ -152,8 +152,9 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Parses a `multipart/form-data` `Content-Type` header and returns its boundary.
 ///
-/// A missing `boundary` parameter yields [`Error::NoBoundary`]. Repeating the
-/// parameter yields [`Error::MultipleBoundaries`], even if the values are identical.
+/// If the media type parses, a missing or empty `boundary` yields
+/// [`Error::NoBoundary`]. Repeating the parameter yields
+/// [`Error::MultipleBoundaries`], even if the values are identical.
 ///
 /// # Examples
 ///
@@ -174,7 +175,7 @@ pub fn parse_boundary<T: AsRef<str>>(content_type: T) -> Result<String> {
         .parse::<mime::Mime>()
         .map_err(Error::DecodeContentType)?;
 
-    if !(m.type_() == mime::MULTIPART && m.subtype() == mime::FORM_DATA) {
+    if m.type_() != mime::MULTIPART || m.subtype() != mime::FORM_DATA || m.suffix().is_some() {
         return Err(Error::NoMultipart);
     }
 
@@ -182,6 +183,10 @@ pub fn parse_boundary<T: AsRef<str>>(content_type: T) -> Result<String> {
     let (_, boundary) = boundaries.next().ok_or(Error::NoBoundary)?;
     if boundaries.next().is_some() {
         return Err(Error::MultipleBoundaries);
+    }
+
+    if boundary.as_str().is_empty() {
+        return Err(Error::NoBoundary);
     }
 
     Ok(boundary.as_str().to_owned())
@@ -213,10 +218,30 @@ mod tests {
         let content_type = "multipart/form-data; charset=utf-8";
         assert!(matches!(parse_boundary(content_type), Err(Error::NoBoundary)));
 
+        let content_type = "multipart/form-data; boundary=";
+        assert!(matches!(parse_boundary(content_type), Err(Error::NoBoundary)));
+
+        let content_type = "multipart/form-data; boundary=a; boundary=";
+        assert!(matches!(parse_boundary(content_type), Err(Error::MultipleBoundaries)));
+
+        let content_type = r#"multipart/form-data; boundary="""#;
+        assert!(matches!(
+            parse_boundary(content_type),
+            Err(Error::NoBoundary | Error::DecodeContentType(_))
+        ));
+
+        let content_type = r#"multipart/form-data; boundary=""; boundary=a"#;
+        assert!(matches!(
+            parse_boundary(content_type),
+            Err(Error::MultipleBoundaries | Error::DecodeContentType(_))
+        ));
+
         let content_type = "boundary=------ABCDEFG";
         assert!(matches!(parse_boundary(content_type), Err(Error::DecodeContentType(_))));
 
         for content_type in [
+            "multipart/form-data+json; boundary=AB",
+            "multipart/form-data+xml",
             "text/plain",
             "text/plain; boundary=------ABCDEFG",
             "text/plain; boundary=a; boundary=b",

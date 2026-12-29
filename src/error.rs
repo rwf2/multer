@@ -80,7 +80,7 @@ pub enum Error {
     /// Failed to convert the `Content-Type` to [`mime::Mime`] type.
     DecodeContentType(mime::FromStrError),
 
-    /// No boundary found in `Content-Type` header.
+    /// The `Content-Type` header has no boundary or an empty boundary.
     NoBoundary,
 
     /// The `Content-Type` header contains more than one `boundary` parameter.
