@@ -80,12 +80,20 @@ impl<'r> Field<'r> {
         }
     }
 
-    /// The field name found in the [`Content-Disposition`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition) header.
+    /// The first `name` parameter in the [`Content-Disposition`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition) header.
+    ///
+    /// Multer ignores `name*`. If the header contains only `name*`, this
+    /// method returns `None`. See [`Field::headers()`] for the original header.
     pub fn name(&self) -> Option<&str> {
         self.content_disposition.field_name.as_deref()
     }
 
-    /// The file name found in the [`Content-Disposition`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition) header.
+    /// The first `filename` parameter in the [`Content-Disposition`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition) header.
+    ///
+    /// Multer ignores `filename*` in accordance with [RFC 7578 §4.2]. Use
+    /// [`Field::headers()`] to access the original header.
+    ///
+    /// [RFC 7578 §4.2]: https://www.rfc-editor.org/rfc/rfc7578#section-4.2
     pub fn file_name(&self) -> Option<&str> {
         self.content_disposition.file_name.as_deref()
     }
@@ -100,7 +108,10 @@ impl<'r> Field<'r> {
         &self.headers
     }
 
-    /// Get the full data of the field as [`Bytes`].
+    /// Get the remaining field data as [`Bytes`].
+    ///
+    /// This excludes any data already returned by [`Field::chunk()`] or
+    /// by polling the field as a stream.
     ///
     /// # Examples
     ///
@@ -173,7 +184,7 @@ impl<'r> Field<'r> {
         self.try_next().await
     }
 
-    /// Try to deserialize the field data as JSON.
+    /// Try to deserialize the remaining field data as JSON.
     ///
     /// # Optional
     ///
@@ -218,7 +229,7 @@ impl<'r> Field<'r> {
         serde_json::from_slice(&self.bytes().await?).map_err(Error::DecodeJson)
     }
 
-    /// Get the full field data as text.
+    /// Get the remaining field data as text.
     ///
     /// This method decodes the field data with `BOM sniffing` and with
     /// malformed sequences replaced with the `REPLACEMENT CHARACTER`.
@@ -251,7 +262,7 @@ impl<'r> Field<'r> {
         self.text_with_charset("utf-8").await
     }
 
-    /// Get the full field data as text given a specific encoding.
+    /// Get the remaining field data as text given a specific encoding.
     ///
     /// This method decodes the field data with `BOM sniffing` and with
     /// malformed sequences replaced with the `REPLACEMENT CHARACTER`.

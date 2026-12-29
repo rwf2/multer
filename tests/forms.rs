@@ -172,3 +172,14 @@ async fn field_metadata_and_text_decoding() {
         "42"
     );
 }
+
+#[tokio::test]
+async fn extended_disposition_parameters() {
+    let header = b"Content-Disposition: form-data; name*=utf-8''first%20name; filename*=utf-8''file.txt";
+    let field = detached_field(header, b"").await;
+    assert_eq!((field.name(), field.file_name()), (None, None));
+
+    let header = [header.as_slice(), b"; name=f; filename=report.txt"].concat();
+    let field = detached_field(&header, b"").await;
+    assert_eq!((field.name(), field.file_name()), (Some("f"), Some("report.txt")));
+}
