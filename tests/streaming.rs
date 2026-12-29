@@ -242,6 +242,21 @@ async fn opening_boundary_requires_a_line_start() {
 }
 
 #[tokio::test]
+async fn complete_form_after_initial_pending() {
+    // After the first Pending, the entire form and EOF are ready together.
+    let source = stream::once(async {
+        tokio::task::yield_now().await;
+        let body = b"--B\r\nContent-Disposition: form-data; name=f\r\n\r\nhello\r\n--B--";
+        Ok::<_, Infallible>(Bytes::from_static(body))
+    });
+    let mut m = Multipart::new(source, "B");
+    let field = m.next_field().await.unwrap().unwrap();
+    assert_eq!(field.name(), Some("f"));
+    assert_eq!(field.text().await.unwrap(), "hello");
+    assert!(m.next_field().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn pending_reads_resume_across_cancellation() {
     let polls = AtomicUsize::new(0);
     let (tx, source) = channel(&polls);
