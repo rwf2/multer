@@ -14,13 +14,33 @@ fn trim_start(bytes: &[u8]) -> &[u8] {
     &bytes[start..]
 }
 
-fn quoted_end(bytes: &[u8]) -> Option<(usize, bool)> {
+// Browsers percent-encode quotes but leave backslashes alone. After the
+// closing quote of a name, they emit either nothing or one quoted filename.
+fn browser_name_end(rest: &[u8]) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+
+    match rest.strip_prefix(b"; filename=\"").and_then(|s| s.strip_suffix(b"\"")) {
+        Some(filename) => !filename.contains(&b'"'),
+        None => false,
+    }
+}
+
+fn quoted_end(bytes: &[u8], key: &[u8]) -> Option<(usize, bool)> {
     let mut escaped = false;
     for i in memchr::memchr_iter(b'"', bytes) {
         if bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0 {
             return Some((i, escaped));
         }
+        if !escaped && key.eq_ignore_ascii_case(b"name") && browser_name_end(&bytes[i + 1..]) {
+            return Some((i, false));
+        }
         escaped = true;
+    }
+    if key.eq_ignore_ascii_case(b"filename") {
+        let value = bytes.strip_suffix(b"\"")?;
+        return Some((value.len(), value.contains(&b'"')));
     }
     None
 }
@@ -45,9 +65,10 @@ impl ContentDisposition {
                 continue;
             }
 
+            let key = &key[..key_end];
             let rest = trim_start(header);
             let (value, escaped, after) = if let Some(quoted) = rest.strip_prefix(b"\"") {
-                let (end, escaped) = match quoted_end(quoted) {
+                let (end, escaped) = match quoted_end(quoted, key) {
                     Some(pair) => pair,
                     None => break,
                 };
@@ -57,7 +78,6 @@ impl ContentDisposition {
                 let end = memchr::memchr3(b';', b' ', b'\t', rest).unwrap_or(rest.len());
                 (&rest[..end], false, &rest[end..])
             };
-            let key = &key[..key_end];
             if key.eq_ignore_ascii_case(b"name") {
                 name.get_or_insert((value, escaped));
             } else if key.eq_ignore_ascii_case(b"filename") {
@@ -229,6 +249,36 @@ mod tests {
         let name = ContentDisposition::extract_from(val).field_name;
         assert_eq!(name.unwrap(), r#"myfield"name"#);
     }
+
+    #[test]
+    fn trailing_backslash_in_filename() {
+        let header = br#"form-data; name="f"; filename="a\""#;
+        let disposition = ContentDisposition::extract_from(header);
+        assert_eq!(disposition.field_name.as_deref(), Some("f"));
+        assert_eq!(disposition.file_name.as_deref(), Some(r"a\"));
+
+        let header = br#"form-data; FileName="a\"; b\""#;
+        let disposition = ContentDisposition::extract_from(header);
+        assert_eq!(disposition.file_name.as_deref(), Some(r#"a"; b\"#));
+
+        let header = br#"form-data; filename="a\"; b"; name="f""#;
+        let disposition = ContentDisposition::extract_from(header);
+        assert_eq!(disposition.file_name.as_deref(), Some(r#"a"; b"#));
+        assert_eq!(disposition.field_name.as_deref(), Some("f"));
+    }
+
+    #[test]
+    fn escaped_quotes_in_field_names() {
+        let header = br#"form-data; name="a\"; b""#;
+        let disposition = ContentDisposition::extract_from(header);
+        assert_eq!(disposition.field_name.as_deref(), Some(r#"a"; b"#));
+
+        let header = br#"form-data; name="a\"; filename="; filename="real.txt""#;
+        let disposition = ContentDisposition::extract_from(header);
+        assert_eq!(disposition.field_name.as_deref(), Some(r#"a"; filename="#));
+        assert_eq!(disposition.file_name.as_deref(), Some("real.txt"));
+    }
+
     #[test]
     fn top_level_parameters() {
         let header = br#"form-data; note="a \"quote\"; filename=sample; name=other"; name=actual; filename="file.txt"; name=later"#;

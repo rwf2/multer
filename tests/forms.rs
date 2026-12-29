@@ -174,6 +174,28 @@ async fn field_metadata_and_text_decoding() {
 }
 
 #[tokio::test]
+async fn browser_names_ending_in_backslash() {
+    for (disposition, filename) in [
+        (r#"form-data; name="a\""#, None),
+        (r#"form-data; name="a\"; filename="file.txt""#, Some("file.txt")),
+        (r#"form-data; name="a\"; filename="b\""#, Some(r"b\")),
+    ] {
+        let wire = format!("--B\r\nContent-Disposition: {disposition}\r\n\r\nabc\r\n--B--");
+        let constraints = Constraints::new()
+            .allowed_fields(vec![r"a\"])
+            .size_limit(multer::SizeLimit::new().for_field(r"a\", 2));
+        let mut m = Multipart::with_constraints(pieces(wire.as_bytes(), 1), "B", constraints);
+        let field = m.next_field().await.unwrap().unwrap();
+        assert_eq!(field.name(), Some(r"a\"));
+        assert_eq!(field.file_name(), filename);
+        assert!(matches!(
+            field.bytes().await,
+            Err(multer::Error::FieldSizeExceeded { limit: 2, .. })
+        ));
+    }
+}
+
+#[tokio::test]
 async fn extended_disposition_parameters() {
     let header = b"Content-Disposition: form-data; name*=utf-8''first%20name; filename*=utf-8''file.txt";
     let field = detached_field(header, b"").await;
